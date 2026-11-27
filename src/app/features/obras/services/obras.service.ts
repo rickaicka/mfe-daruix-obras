@@ -11,6 +11,8 @@ import {
   ServiceCompositionAutocomplete,
 } from '../models/service-composition.model';
 
+export type CompositionListRow = Pick<ServiceCompositionAutocomplete, 'id' | 'name' | 'code' | 'origin'>;
+
 export type CompositionItemCatalogOption =
   | {
       id: number;
@@ -93,6 +95,18 @@ export class ObrasService {
             ) ?? null,
         ),
       );
+  }
+
+  listCompositions(search: string, page: number, pageSize: number, origin: string) {
+    let params = new HttpParams()
+      .set('is_active', 'true')
+      .set('search', search.trim())
+      .set('page', page)
+      .set('page_size', pageSize);
+    if (origin) params = params.set('origin', origin);
+    return this.httpClient.get<PaginatedResponse<CompositionListRow>>(
+      `${environment.apiUrl}/budgeting/service-compositions/listing/`, { params },
+    );
   }
 
   searchByName(
