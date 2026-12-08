@@ -22,6 +22,7 @@ export interface QuotationSupplier {
   contact: string;
   phone: string;
   email: string;
+  registered_email?: string;
   fax: string;
   payment_terms?: string;
   delivery_terms?: string;

@@ -1,4 +1,4 @@
-import { HttpErrorResponse } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DatePipe } from '@angular/common';
@@ -29,13 +29,21 @@ import {
   type QuotationMapAction,
   type QuotationMapRow,
   type QuotationOffer,
+  type QuotationOrder,
   type QuotationSupplier,
 } from '../../models/mapa-cotacao.model';
-import { CotacoesService } from '../../services/cotacoes.service';
+import { CotacoesService, QUOTATION_MAP_API } from '../../services/cotacoes.service';
 import { buildComparisonTree, visibleComparisonRows } from './mapa-composicoes';
 
 const quantityFormatter = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 6 });
 const brlFormatter = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+
+interface OrderTableRow {
+  id: string;
+  description: string;
+  line?: QuotationOrder['lines'][number];
+  expanded?: boolean;
+}
 
 @Component({
   selector: 'app-mapas-cotacao',
@@ -64,6 +72,36 @@ export class MapasCotacao {
     return value.replace(/^RM-PC(?=\d{5}-\d{3}$)/i, 'RM');
   }
 
+  private readonly pdfHttp = inject(HttpClient);
+  private readonly pdfApi = inject(QUOTATION_MAP_API).replace(/\/+$/, '');
+  readonly pdfLoading = signal<ReadonlySet<number>>(new Set());
+
+  downloadOrderPdf(id: number, code: string): void {
+    if (this.pdfLoading().has(id)) return;
+    this.pdfLoading.update(ids => new Set([...ids, id]));
+    this.pdfHttp.get(`${this.pdfApi}/purchase-orders/${id}/pdf/`, { responseType: 'blob' })
+      .pipe(takeUntilDestroyed(this.destroyRef), finalize(() => {
+        this.pdfLoading.update(ids => {
+          const next = new Set(ids);
+          next.delete(id);
+          return next;
+        });
+      }))
+      .subscribe({
+        next: blob => {
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement('a');
+          link.href = url;
+          link.download = `${code}.pdf`;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+        },
+        error: error => this.report(error),
+      });
+  }
+
   private readonly cotacoes = inject(CotacoesService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
@@ -89,6 +127,48 @@ export class MapasCotacao {
   readonly comparisonRows = computed(() =>
     visibleComparisonRows(this.comparisonTree(), this.expandedCompositions()),
   );
+
+  private readonly orderTrees = computed(() => {
+    const map = this.map();
+    const paths = new Map(map?.items.map(item => [item.id, item.composition_path] as const));
+    return (map?.orders ?? []).map(order => {
+      const items = order.lines.map(line => ({
+        ...line,
+        composition_path: (line.composition_path ?? paths.get(line.id) ?? []).map(group => ({
+          ...group, key: JSON.stringify(['order-group', order.id, group.key]),
+        })),
+      }));
+      return { order, tree: buildComparisonTree(items) };
+    });
+  });
+
+  readonly orderTables = computed(() => {
+    const expanded = this.expandedCompositions();
+    return this.orderTrees().map(({ order, tree }) => ({
+      order,
+      rows: visibleComparisonRows(tree, expanded).map((row): OrderTableRow => {
+        const indent = '\u00a0\u00a0'.repeat(row.depth);
+        if (row.kind === 'composition') {
+          return { id: row.key, description: indent + row.label, expanded: expanded.has(row.key) };
+        }
+        const line = order.lines[row.itemIndex];
+        return { id: row.key, description: indent + row.item.description, line };
+      }),
+    }));
+  });
+
+  readonly orderColumns: readonly DrxTableColumn<OrderTableRow>[] = [
+    { key: 'description', label: 'Descrição', value: row => row.description },
+    { key: 'quantity', label: 'Quantidade', value: row => row.line ? this.formatQuantity(row.line.quantity) : '' },
+    { key: 'unit', label: 'Unidade', value: row => row.line?.unit ?? '' },
+    { key: 'unit_price', label: 'Valor unitário', value: row => row.line ? this.formatBrl(row.line.unit_price) : '' },
+    { key: 'total', label: 'Subtotal', value: row => row.line ? this.formatBrl(row.line.total) : '' },
+  ];
+
+  readonly orderGroupActions: readonly DrxTableAction<OrderTableRow>[] = [
+    { id: 'expand', label: 'Expandir composição', icon: 'chevron-right', hidden: row => row.expanded !== false },
+    { id: 'collapse', label: 'Recolher composição', icon: 'chevron-down', hidden: row => row.expanded !== true },
+  ];
 
   readonly rows = signal<QuotationMapRow[]>([]);
   readonly total = signal(0);
@@ -298,7 +378,7 @@ export class MapasCotacao {
       return;
     this.dirty.set(true);
     map.quotes.push({
-      supplier: { ...supplier },
+      supplier: { ...supplier, email: supplier.email.trim(), registered_email: supplier.email.trim() },
       offers: map.items.map((item) => this.emptyOffer(item.id)),
       payment: (supplier.payment_terms ?? '').slice(0, 255),
       delivery: (supplier.delivery_terms ?? '').slice(0, 255),

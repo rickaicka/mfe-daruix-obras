@@ -295,3 +295,17 @@ table:not(.comparison--with-quotes) {
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
+
+.order-heading {
+  flex-wrap: wrap;
+}
+
+.order-heading > span {
+  flex: 1 1 14rem;
+  overflow-wrap: anywhere;
+}
+
+.order-download {
+  margin-inline-start: auto;
+  flex: 0 0 auto;
+}

@@ -122,7 +122,7 @@
                     <td class="quote-cell">
                       <drx-input label="Contato" [maxLength]="255" [value]="quote.supplier.contact" (valueChange)="quote.supplier.contact = $event; dirty.set(true)" [disabled]="busy() || !writable()" />
                       <drx-input label="Telefone" [maxLength]="255" [value]="quote.supplier.phone" (valueChange)="quote.supplier.phone = $event; dirty.set(true)" [disabled]="busy() || !writable()" />
-                      <drx-input label="E-mail" type="email" [maxLength]="255" [value]="quote.supplier.email" (valueChange)="quote.supplier.email = $event; dirty.set(true)" [disabled]="busy() || !writable()" />
+                      <drx-input label="E-mail" type="email" [maxLength]="255" [value]="quote.supplier.email" (valueChange)="quote.supplier.email = $event; dirty.set(true)" [disabled]="busy() || !writable() || !!quote.supplier.registered_email" />
                       <drx-input label="Pagamento" [maxLength]="255" [value]="quote.payment" (valueChange)="quote.payment = $event; dirty.set(true)" [disabled]="busy() || !writable()" />
                       <drx-input label="Prazo de entrega" [maxLength]="255" [value]="quote.delivery" (valueChange)="quote.delivery = $event; dirty.set(true)" [disabled]="busy() || !writable()" />
 
@@ -212,7 +212,8 @@
 
     @if (detail.orders.length) {
       <drx-card-square nome="Ordens de compra">
-        @for (order of detail.orders; track order.id) {
+        @for (table of orderTables(); track table.order.id) {
+          @let order = table.order;
           @let orderKey = 'order:' + order.id;
           @let orderExpanded = expandedCompositions().has(orderKey);
           <div class="order-row">
@@ -224,13 +225,18 @@
                 <app-hub-icon name="chevron-right" aria-hidden="true" />
               </button>
               <span>{{ order.code }} · {{ order.supplier_snapshot.name }} · {{ formatBrl(order.total) }}</span>
+              <drx-button class="order-download" variant="secondary" size="small" [disabled]="pdfLoading().has(order.id)"
+                [attr.aria-label]="'Baixar PDF da ' + order.code" (click)="downloadOrderPdf(order.id, order.code)">
+                {{ pdfLoading().has(order.id) ? 'Baixando…' : 'Baixar PDF da OC' }}
+              </drx-button>
             </div>
             @if (orderExpanded) {
-              <ul>
-                @for (item of order.lines; track item.id) {
-                  <li>{{ item.description }} · {{ formatQuantity(item.quantity) }} {{ item.unit }} · {{ formatBrl(item.total) }}</li>
-                }
-              </ul>
+              <drx-data-table
+                [title]="'Itens da ' + order.code" [icon]="''"
+                [rows]="table.rows" [columns]="orderColumns" [actions]="orderGroupActions"
+                [searchable]="false" [columnFilters]="false"
+                [pageSize]="table.rows.length || 1" [pageSizeOptions]="[table.rows.length || 1]"
+                (rowAction)="toggleComposition($event.row.id)" />
             }
           </div>
         }
