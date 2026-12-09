@@ -1,5 +1,6 @@
+import { quoteAmounts, asMoney, lineAmounts, rateApi, rateValid } from "../../models/order-calculation";
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
-import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import { Component, ChangeDetectorRef, ElementRef, DestroyRef, computed, inject, signal, viewChild } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
@@ -19,7 +20,8 @@ import {
   type DrxTableRowAction,
   HubIconComponent,
 } from '@daruix/hub-ui';
-import { Subject, catchError, finalize, of, startWith, switchMap } from 'rxjs';
+import { Subject, catchError, finalize, firstValueFrom, of, startWith, switchMap } from 'rxjs';
+import { ContratoAutocomplete } from './contrato-autocomplete';
 import Swal from 'sweetalert2';
 
 import {
@@ -49,6 +51,7 @@ interface OrderTableRow {
   selector: 'app-mapas-cotacao',
   standalone: true,
   imports: [
+    ContratoAutocomplete,
     DatePipe,
     FormsModule,
     ButtonComponent,
@@ -122,6 +125,91 @@ export class MapasCotacao {
       });
   }
 
+  private readonly changes = inject(ChangeDetectorRef);
+  private readonly contractDialog = viewChild.required<ElementRef<HTMLDialogElement>>('contractDialog');
+  readonly choosingOrders = signal(false);
+  readonly orderContractContext = signal<{ map: QuotationMap; targets: QuotationOrder[]; single: boolean } | null>(null);
+  readonly orderContractSelection = signal<number | null | undefined>(undefined);
+
+  saveMapContract(map: QuotationMap, contract: number | null): void {
+    if (this.busy() || contract === (map.labor_contract ?? null)) return;
+    this.busy.set(true);
+    this.pdfHttp.patch<QuotationMap>(`${this.pdfApi}/${map.id}/labor-contract/`, {
+      version: map.version, contract,
+    }).pipe(finalize(() => this.busy.set(false)), takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: updated => this.map.update(current => current?.id === updated.id ? {
+        ...current, version: updated.version, labor_contract: updated.labor_contract,
+        labor_contract_number: updated.labor_contract_number, labor_contracts: updated.labor_contracts,
+      } : current),
+      error: error => this.report(error),
+    });
+  }
+
+  async editOrderContracts(map: QuotationMap, order?: QuotationOrder): Promise<void> {
+    if (this.busy() || this.choosingOrders() || !map.orders.length) return;
+    this.choosingOrders.set(true);
+    try {
+      // Recarrega versão e vínculos atuais das OCs; o autocomplete consulta a API separadamente.
+      const fresh = await firstValueFrom(this.pdfHttp.get<QuotationMap>(`${this.pdfApi}/${map.id}/`).pipe(takeUntilDestroyed(this.destroyRef)));
+      if (this.destroyRef.destroyed || this.map()?.id !== fresh.id) return;
+      this.map.set(this.fillOffers(fresh));
+      if (fresh.status !== 'ORDERED') {
+        this.showError('O mapa não está mais com OCs emitidas. Confira seu estado atual.');
+        return;
+      }
+      const targets = order ? fresh.orders.filter(o => o.id === order.id) : fresh.orders;
+      if (!targets.length) {
+        this.showError('Nenhuma OC disponível para vínculo neste mapa.');
+        return;
+      }
+      this.orderContractSelection.set(undefined);
+      this.orderContractContext.set({ map: fresh, targets, single: !!order });
+      this.changes.detectChanges();
+      this.contractDialog().nativeElement.showModal();
+    } catch (error) {
+      if (!this.destroyRef.destroyed) {
+        if (error instanceof HttpErrorResponse) this.report(error);
+        else this.showError('Não foi possível consultar os contratos do PC.');
+      }
+    } finally {
+      if (this.destroyRef.destroyed || !this.orderContractContext() || !this.contractDialog().nativeElement.open) {
+        this.orderContractContext.set(null);
+        this.choosingOrders.set(false);
+      }
+    }
+  }
+
+  closeOrderContracts(): void {
+    this.contractDialog().nativeElement.close();
+    this.resetOrderContracts();
+  }
+
+  resetOrderContracts(): void {
+    this.orderContractContext.set(null);
+    this.orderContractSelection.set(undefined);
+    this.choosingOrders.set(false);
+  }
+
+  confirmOrderContracts(): void {
+    const context = this.orderContractContext();
+    const contract = this.orderContractSelection();
+    if (!context || contract === undefined || this.busy() || this.map()?.id !== context.map.id) return;
+    // O BFF valida o contrato pelo PC no PATCH; não usar a lista antiga do mapa.
+    const { map, targets, single } = context;
+    this.busy.set(true);
+    this.closeOrderContracts();
+    this.pdfHttp.patch<QuotationMap>(`${this.pdfApi}/${map.id}/order-contracts/`, {
+      version: map.version, contract,
+      orders: targets.map(o => ({ order: o.id, previous: o.labor_contract ?? null })),
+    }).pipe(finalize(() => this.busy.set(false)), takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: updated => {
+        if (this.map()?.id === updated.id) this.map.set(this.fillOffers(updated));
+        this.showSuccess('Vínculo salvo', single ? targets[0].code : 'Contratos das OCs atualizados.');
+      },
+      error: error => this.report(error),
+    });
+  }
+
   readonly expandedCompositions = signal<ReadonlySet<string>>(new Set());
   private readonly comparisonTree = computed(() => buildComparisonTree(this.map()?.items ?? []));
   readonly comparisonRows = computed(() =>
@@ -162,7 +250,10 @@ export class MapasCotacao {
     { key: 'quantity', label: 'Quantidade', value: row => row.line ? this.formatQuantity(row.line.quantity) : '' },
     { key: 'unit', label: 'Unidade', value: row => row.line?.unit ?? '' },
     { key: 'unit_price', label: 'Valor unitário', value: row => row.line ? this.formatBrl(row.line.unit_price) : '' },
-    { key: 'total', label: 'Subtotal', value: row => row.line ? this.formatBrl(row.line.total) : '' },
+    { key: 'icms_rate', label: 'ICMS (%)', value: row => row.line?.icms_rate ?? '' },
+    { key: 'ipi_rate', label: 'IPI (%)', value: row => row.line?.ipi_rate ?? '' },
+    { key: 'ipi_value', label: 'IPI (R$)', value: row => row.line ? this.formatBrl(row.line.ipi_value ?? null) : '' },
+    { key: 'total', label: 'Subtotal sem IPI', value: row => row.line ? this.formatBrl(row.line.total) : '' },
   ];
 
   readonly orderGroupActions: readonly DrxTableAction<OrderTableRow>[] = [
@@ -385,6 +476,7 @@ export class MapasCotacao {
       quoted_on: null,
       freight: '0',
       discount: '0',
+      other: '0',
       notes: '',
     });
   }
@@ -401,6 +493,8 @@ export class MapasCotacao {
   restoreTenderPrice(offer: QuotationOffer): void {
     if (!offer.tender_unit_price || !this.writable()) return;
     offer.unit_price = offer.tender_unit_price;
+    offer.icms_rate = offer.tender_icms_rate ?? null;
+    offer.ipi_rate = offer.tender_ipi_rate ?? null;
     offer.restore_tender = true;
     offer.manual_override = false;
     offer.price_source = 'TENDER';
@@ -474,13 +568,13 @@ export class MapasCotacao {
     this.endMoneyEdit(key);
   }
 
-  updateQuoteMoney(key: string, quote: QuotationMap['quotes'][number], field: 'freight' | 'discount', typed: string): void {
+  updateQuoteMoney(key: string, quote: QuotationMap['quotes'][number], field: 'freight' | 'discount' | 'other', typed: string): void {
     const decimal = this.storeTyping(key, typed);
     quote[field] = decimal ?? '';
     this.dirty.set(true);
   }
 
-  blurQuoteMoney(key: string, quote: QuotationMap['quotes'][number], field: 'freight' | 'discount'): void {
+  blurQuoteMoney(key: string, quote: QuotationMap['quotes'][number], field: 'freight' | 'discount' | 'other'): void {
     const typed = this.moneyEditing()[key];
     if (typed !== undefined) {
       quote[field] = this.parseMoney(typed) ?? '0.00';
@@ -498,12 +592,20 @@ export class MapasCotacao {
     }
   }
 
+  editRate(offer: QuotationOffer, field: 'icms_rate' | 'ipi_rate', value: string): void {
+    offer[field] = value;
+    offer.restore_tender = false;
+    this.dirty.set(true);
+  }
+
   lowest(itemIndex: number): number | null {
+    const item = this.map()?.items[itemIndex];
+    if (!item) return null;
     const prices = (this.map()?.quotes ?? [])
-      .map((quote) => quote.offers[itemIndex]?.unit_price)
-      .filter((price) => price != null && price !== '')
-      .map((price) => Number(price?.replace(',', '.')))
-      .filter(Number.isFinite);
+      .map(quote => quote.offers[itemIndex])
+      .filter(offer => !!offer && rateValid(offer.ipi_rate))
+      .map(offer => this.lineTotal(item, offer))
+      .filter((price): price is number => price !== null);
     return prices.length ? Math.min(...prices) : null;
   }
 
@@ -557,6 +659,10 @@ export class MapasCotacao {
       this.showWarning('Prazo inválido', 'Salve as alterações e informe um prazo futuro para publicar.');
       return;
     }
+    if (action === 'save' && map.quotes.some(q => q.offers.some(o => !rateValid(o.icms_rate) || !rateValid(o.ipi_rate)))) {
+      this.showWarning('Alíquota inválida', 'Informe ICMS e IPI entre 0 e 100%, com até quatro casas decimais.');
+      return;
+    }
     this.error.set('');
     this.busy.set(true);
     const response =
@@ -573,9 +679,12 @@ export class MapasCotacao {
               quoted_on: quote.quoted_on || null,
               freight: this.decimal(quote.freight) ?? '0',
               discount: this.decimal(quote.discount) ?? '0',
+              other: this.decimal(quote.other ?? null) ?? '0',
               offers: quote.offers.map((offer) => ({
                 ...offer,
                 unit_price: this.decimal(offer.unit_price),
+                icms_rate: rateApi(offer.icms_rate),
+                ipi_rate: rateApi(offer.ipi_rate),
                 available_quantity: this.decimal(offer.available_quantity),
               })),
             })),
@@ -603,6 +712,11 @@ export class MapasCotacao {
             finalize: 'Mapa finalizado com sucesso.',
             'generate-orders': 'Ordens de compra geradas. Confira os resultados.',
           };
+          if (action === 'generate-orders' && updated.orders.length) {
+            this.busy.set(false);
+            void this.editOrderContracts(updated, updated.orders.length === 1 ? updated.orders[0] : undefined);
+            return;
+          }
           this.showSuccess('Operação concluída', messages[action]);
         },
         error: (error) => this.report(error),
@@ -622,22 +736,29 @@ export class MapasCotacao {
 
   lineTotal(item: QuotationItem, offer: QuotationOffer): number | null {
     const price = this.decimal(offer.unit_price);
-    return price === null ? null : Number(price) * Number(item.quantity) * (item.period ?? 1);
+    return price === null || !/^\d+(?:\.\d{0,6})?$/.test(price) || !rateValid(offer.icms_rate) || !rateValid(offer.ipi_rate) || (offer.available_quantity != null && Number(offer.available_quantity) < Number(item.quantity)) ? null : asMoney(lineAmounts(item.quantity, price, item.period, offer.icms_rate, offer.ipi_rate).total);
   }
 
-  /** Total individual do fornecedor: itens cotados + frete - desconto.
-   * Considera todos os itens, não apenas os selecionados para gerar OC.
-   */
+  quoteBreakdown(quote: QuotationMap['quotes'][number], selectedOnly = false) {
+    return quoteAmounts(this.map()?.items ?? [], quote, selectedOnly);
+  }
+
   quoteTotal(quote: QuotationMap['quotes'][number]): number {
-    const items = this.map()?.items ?? [];
-    const subtotal = items.reduce((sum, item, index) => {
-      const offer = quote.offers[index];
-      if (!offer) return sum;
-      return sum + (this.lineTotal(item, offer) ?? 0);
-    }, 0);
-    const freight = Number(this.parseMoney(quote.freight) ?? 0);
-    const discount = Number(this.parseMoney(quote.discount) ?? 0);
-    return Math.round((subtotal + freight - discount + Number.EPSILON) * 100) / 100;
+    return asMoney(this.quoteBreakdown(quote).total);
+  }
+
+  centsLabel(value: bigint): string { return this.formatBrl(asMoney(value)); }
+
+  isLowestComplete(quote: QuotationMap['quotes'][number]): boolean {
+    const current = this.quoteBreakdown(quote);
+    if (!current.complete) return false;
+    const complete = (this.map()?.quotes ?? []).map(q => this.quoteBreakdown(q)).filter(q => q.complete);
+    return complete.length > 1 && complete.every(q => q.total >= current.total);
+  }
+
+  rateSummary(offer: QuotationOffer): string {
+    const label = (value: string | null | undefined) => rateApi(value) === null ? 'não informado' : `${String(value).replace('.', ',')}%`;
+    return `ICMS: ${label(offer.icms_rate)} · IPI: ${label(offer.ipi_rate)}`;
   }
 
   private decimal(value: string | null): string | null {
@@ -648,6 +769,7 @@ export class MapasCotacao {
     for (const quote of map.quotes) {
       const existing = new Map(quote.offers.map((offer) => [offer.item_id, offer]));
       quote.offers = map.items.map((item) => existing.get(item.id) ?? this.emptyOffer(item.id));
+      quote.other ??= '0';
     }
     return map;
   }

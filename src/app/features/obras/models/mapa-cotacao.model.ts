@@ -47,6 +47,10 @@ export interface QuotationItem {
 
 export interface QuotationOffer {
   item_id: number;
+  icms_rate?: string | null;
+  ipi_rate?: string | null;
+  tender_icms_rate?: string | null;
+  tender_ipi_rate?: string | null;
   unit_price: string | null;
   available_quantity: string | null;
   brand: string;
@@ -68,17 +72,20 @@ export interface SupplierQuote {
   quoted_on: string | null;
   freight: string;
   discount: string;
+  other?: string;
   notes: string;
   manual_terms_payment?: boolean;
   manual_terms_delivery?: boolean;
 }
 
 export interface QuotationOrder {
+  labor_contract?: number | null;
+  labor_contract_number?: string | null;
   id: number;
   code: string;
   supplier_snapshot: QuotationSupplier;
   total: string;
-  lines: (QuotationItem & { unit_price: string; total: string })[];
+  lines: (QuotationItem & { unit_price: string; total: string; icms_rate?: string | null; ipi_rate?: string | null; icms_value?: string; ipi_value?: string })[];
 }
 
 export interface QuotationMap extends QuotationMapRow {
@@ -90,6 +97,9 @@ export interface QuotationMap extends QuotationMapRow {
   notes: string;
   items: QuotationItem[];
   quotes: SupplierQuote[];
+  labor_contract?: number | null;
+  labor_contract_number?: string | null;
+  labor_contracts?: { id: number; number: string; service: string; supplier__name: string }[];
   orders: QuotationOrder[];
 }
 

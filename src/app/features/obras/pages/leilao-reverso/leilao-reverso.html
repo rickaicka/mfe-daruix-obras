@@ -86,6 +86,15 @@
                     <td>@if (tender.participating) {
                       <label>Preço unitário (R$) <input type="text" inputmode="decimal" autocomplete="off" placeholder="R$ 0,00" class="currency-input" [value]="formatMoney(bid.offers[index].unit_price)" (focus)="beginMoneyEdit($event, bid.offers[index].unit_price)" (input)="onMoneyInput($event, 'offer:' + item.id)" (blur)="updateOfferMoney($event, bid, index)" /></label>
 
+                      <details class="tax-details">
+                        <summary>Informações tributárias (opcional)<small>{{ rateSummary(bid, index) }}</small></summary>
+                        <p class="tax-hint">Deixe em branco se não informado. Digite 0 quando a alíquota for zero.</p>
+                        <label>ICMS (%) — incluso <input type="text" inputmode="decimal" placeholder="Não informado" [ngModel]="bid.offers[index].icms_rate ?? ''" (ngModelChange)="bid.offers[index].icms_rate = $event" /></label>
+                        <label>IPI (%) — adicional <input type="text" inputmode="decimal" placeholder="Não informado" [ngModel]="bid.offers[index].ipi_rate ?? ''" (ngModelChange)="bid.offers[index].ipi_rate = $event" /></label>
+                      </details>
+                      @if (bid.offers[index].unit_price != null) {
+                        <small>Total do item com IPI: {{ formatTotal(itemTotal(bid, tender, index)) }}</small>
+                      }
                     }</td></tr>
                 }</tbody></table></div>
               @if (tender.participating) {
@@ -117,12 +126,17 @@
                   </div>
                   <label>Frete (R$) <input type="text" inputmode="decimal" autocomplete="off" placeholder="R$ 0,00" class="currency-input" [value]="formatMoney(bid.freight)" (focus)="beginMoneyEdit($event, bid.freight)" (input)="onMoneyInput($event, 'freight')" (blur)="updateTermsMoney($event, bid, 'freight')" /></label>
                   <label>Desconto (R$) <input type="text" inputmode="decimal" autocomplete="off" placeholder="R$ 0,00" class="currency-input" [value]="formatMoney(bid.discount)" (focus)="beginMoneyEdit($event, bid.discount)" (input)="onMoneyInput($event, 'discount')" (blur)="updateTermsMoney($event, bid, 'discount')" /></label>
+                  <details class="tax-details"><summary>Outros impostos / despesas (opcional)</summary><label>Outros impostos / despesas (R$) <input type="text" inputmode="decimal" autocomplete="off" placeholder="R$ 0,00" class="currency-input" [value]="formatMoney(bid.other ?? '0')" (focus)="beginMoneyEdit($event, bid.other ?? '0')" (input)="onMoneyInput($event, 'other')" (blur)="updateTermsMoney($event, bid, 'other')" /></label></details>
                   <label class="terms-notes">Observações <textarea [(ngModel)]="bid.notes" maxlength="4000"></textarea></label>
                 </div>
                 <section class="quotation-total" aria-label="Resumo da cotação" aria-live="polite">
                   <h3>Cotação Total</h3>
+                  <p class="tax-hint">Alíquotas não informadas são consideradas zero apenas para estimar o total. Confira os impostos aplicáveis antes de enviar.</p>
                   <div class="quotation-total__breakdown">
                     <span>Subtotal dos itens</span><strong>{{ formatTotal(quotationSubtotal(bid, tender)) }}</strong>
+                    <span>ICMS incluso (informativo)</span><strong>{{ formatTotal(quotationIcms(bid, tender)) }}</strong>
+                    <span>IPI (+)</span><strong>{{ formatTotal(quotationIpi(bid, tender)) }}</strong>
+                    <span>Outros impostos / despesas (+)</span><strong>{{ formatTotal(quotationOther(bid)) }}</strong>
                     <span>Frete (+)</span><strong>{{ formatTotal(quotationFreight(bid)) }}</strong>
                     <span>Desconto (−)</span><strong>− {{ formatTotal(quotationDiscount(bid)) }}</strong>
                   </div>

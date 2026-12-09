@@ -17,7 +17,7 @@ export interface TenderRow {
   open: boolean;
 }
 export interface TenderItem { id: number; description: string; quantity: string; unit: string; period: number | null; period_unit: string }
-export interface TenderOffer { item_id: number; unit_price: string | null; available_quantity: string | null; brand: string; notes: string }
+export interface TenderOffer { item_id: number; icms_rate?: string | null; ipi_rate?: string | null; unit_price: string | null; available_quantity: string | null; brand: string; notes: string }
 export interface TenderBid {
   offers: TenderOffer[];
   payment: string;
@@ -25,6 +25,7 @@ export interface TenderBid {
   quoted_on: string | null;
   freight: string;
   discount: string;
+  other?: string;
   notes: string;
 }
 export interface TenderDetail extends TenderRow { items: TenderItem[]; participating: boolean; own_offer: TenderBid | null }

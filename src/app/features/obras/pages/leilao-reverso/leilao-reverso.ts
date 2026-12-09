@@ -1,3 +1,4 @@
+import { asMoney, lineAmounts, moneyCents, rateApi, rateValid } from "../../models/order-calculation";
 import { DatePipe } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
 import { Component, DestroyRef, inject, signal } from '@angular/core';
@@ -159,30 +160,40 @@ export class LeilaoReverso {
     return Number.isFinite(number) ? number : 0;
   }
 
-  /** Soma os itens cotados (quantidade × preço unitário × período, quando houver). */
-  quotationSubtotal(bid: TenderBid, tender: TenderDetail): number {
-    return tender.items.reduce((total, item) => {
-      const offer = bid.offers.find((row) => row.item_id === item.id);
-      if (!offer) return total;
-      const quantity = Number(String(item.quantity).replace(',', '.'));
-      const period = item.period ?? 1;
-      const unitPrice = this.moneyNumber(offer.unit_price, 'offer:' + item.id);
-      return total + (Number.isFinite(quantity) ? quantity : 0) * period * unitPrice;
-    }, 0);
+  private currentMoney(value: string | null | undefined, key: string): string {
+    const raw = this.moneyPreview()[key];
+    return raw !== undefined ? this.parseMoneyInput(raw) ?? '0' : value ?? '0';
   }
 
-  quotationFreight(bid: TenderBid): number {
-    return this.moneyNumber(bid.freight, 'freight');
+  private quotationAmounts(bid: TenderBid, tender: TenderDetail) {
+    return tender.items.reduce((sum, item) => {
+      const offer = bid.offers.find(row => row.item_id === item.id);
+      if (!offer) return sum;
+      const line = lineAmounts(item.quantity, this.currentMoney(offer.unit_price, 'offer:' + item.id), item.period, offer.icms_rate, offer.ipi_rate);
+      return {base: sum.base + line.base, icms: sum.icms + line.icms, ipi: sum.ipi + line.ipi};
+    }, {base: 0n, icms: 0n, ipi: 0n});
   }
 
-  quotationDiscount(bid: TenderBid): number {
-    return this.moneyNumber(bid.discount, 'discount');
+  rateSummary(bid: TenderBid, index: number): string {
+    const offer = bid.offers[index];
+    const label = (value: string | null | undefined) => rateApi(value) === null ? 'não informado' : `${String(value).replace('.', ',')}%`;
+    return `ICMS: ${label(offer.icms_rate)} · IPI: ${label(offer.ipi_rate)}`;
   }
 
+  itemTotal(bid: TenderBid, tender: TenderDetail, index: number): number {
+    const item = tender.items[index], offer = bid.offers[index];
+    return asMoney(lineAmounts(item.quantity, this.currentMoney(offer.unit_price, 'offer:' + item.id), item.period, offer.icms_rate, offer.ipi_rate).total);
+  }
+
+  quotationSubtotal(bid: TenderBid, tender: TenderDetail): number { return asMoney(this.quotationAmounts(bid, tender).base); }
+  quotationIpi(bid: TenderBid, tender: TenderDetail): number { return asMoney(this.quotationAmounts(bid, tender).ipi); }
+  quotationIcms(bid: TenderBid, tender: TenderDetail): number { return asMoney(this.quotationAmounts(bid, tender).icms); }
+  quotationFreight(bid: TenderBid): number { return this.moneyNumber(bid.freight, 'freight'); }
+  quotationDiscount(bid: TenderBid): number { return this.moneyNumber(bid.discount, 'discount'); }
+  quotationOther(bid: TenderBid): number { return this.moneyNumber(bid.other, 'other'); }
   quotationTotal(bid: TenderBid, tender: TenderDetail): number {
-    return (
-      this.quotationSubtotal(bid, tender) + this.quotationFreight(bid) - this.quotationDiscount(bid)
-    );
+    const {base, ipi} = this.quotationAmounts(bid, tender);
+    return asMoney(base + ipi + moneyCents(this.currentMoney(bid.freight, 'freight')) + moneyCents(this.currentMoney(bid.other, 'other')) - moneyCents(this.currentMoney(bid.discount, 'discount')));
   }
 
   /** Permite exibir inclusive resultados negativos sem ocultar a moeda. */
@@ -201,7 +212,7 @@ export class LeilaoReverso {
     input.value = this.formatMoney(value);
   }
 
-  updateTermsMoney(event: FocusEvent, bid: TenderBid, field: 'freight' | 'discount'): void {
+  updateTermsMoney(event: FocusEvent, bid: TenderBid, field: 'freight' | 'discount' | 'other'): void {
     const input = event.target as HTMLInputElement;
     const value = this.parseMoneyInput(input.value) ?? '0.00';
     bid[field] = value;
@@ -290,6 +301,10 @@ export class LeilaoReverso {
   }
 
   send(id: number, draft: TenderBid): void {
+    if (draft.offers.some(o => !rateValid(o.icms_rate) || !rateValid(o.ipi_rate))) {
+      this.showWarning('Alíquota inválida', 'Informe ICMS e IPI entre 0 e 100%, com até quatro casas decimais.');
+      return;
+    }
     const days = this.deliveryDays().trim();
     if (!/^[1-9]\d{0,3}$/.test(days)) {
       this.showWarning(
@@ -307,11 +322,14 @@ export class LeilaoReverso {
       quoted_on: null, // Preenchido exclusivamente pelo BFF na submissão.
       freight: decimal(draft.freight) ?? '0',
       discount: decimal(draft.discount) ?? '0',
+      other: decimal(draft.other) ?? '0',
       offers: draft.offers
         .filter((offer) => decimal(offer.unit_price) !== null)
         .map((offer) => ({
           item_id: offer.item_id,
           unit_price: decimal(offer.unit_price),
+          icms_rate: rateApi(offer.icms_rate),
+          ipi_rate: rateApi(offer.ipi_rate),
           available_quantity: null,
           brand: '',
           notes: offer.notes,
@@ -344,6 +362,7 @@ export class LeilaoReverso {
       quoted_on: null,
       freight: '0',
       discount: '0',
+      other: '0',
       notes: '',
       ...own,
       offers: (result.items ?? []).map(
